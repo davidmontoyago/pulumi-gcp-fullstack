@@ -170,6 +170,38 @@ func TestNewFullStack_TunnelConnectorWithExistingNetwork(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestNewFullStack_EnvVarsSorted(t *testing.T) {
+	t.Parallel()
+
+	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+		args := externalWAFArgs("")
+		const varA, varM, varZ = "A_VAR", "M_VAR", "Z_VAR"
+		unsorted := map[string]string{varZ: "z", varA: "a", varM: "m"}
+		args.Backend.EnvVars = unsorted
+		args.Frontend.EnvVars = unsorted
+
+		fullstack, err := gcp.NewFullStack(ctx, "test-fullstack", args)
+		require.NoError(t, err)
+
+		envNames := func(service *cloudrunv2.Service) []string {
+			template := awaitOutput(t, ctx, service.Template).(cloudrunv2.ServiceTemplate)
+			names := make([]string, 0, len(template.Containers[0].Envs))
+			for _, env := range template.Containers[0].Envs {
+				names = append(names, env.Name)
+			}
+
+			return names
+		}
+
+		// Fixed env vars first, then the user's in sorted order, so the template is stable across runs
+		assert.Equal(t, []string{testEnvDotenvConfigPath, testEnvAppBaseURL, varA, varM, varZ}, envNames(fullstack.GetBackendService()))
+		assert.Equal(t, []string{testEnvDotenvConfigPath, testEnvAppBaseURL, "BACKEND_API_URL", varA, varM, varZ}, envNames(fullstack.GetFrontendService()))
+
+		return nil
+	}, pulumi.WithMocks("project", "stack", &fullstackMocks{}))
+	require.NoError(t, err)
+}
+
 func TestFullStack_DeployTunnelConnectorEgressProbe(t *testing.T) {
 	t.Parallel()
 

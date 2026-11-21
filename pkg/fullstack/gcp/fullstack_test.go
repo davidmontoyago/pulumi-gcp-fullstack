@@ -31,16 +31,18 @@ const (
 	frontendServiceName = "frontend"
 	testRegion          = "us-central1"
 
-	testDomainURL          = "myapp.example.com"
-	testEnvProduction      = "production"
-	testEnvLogLevel        = "LOG_LEVEL"
-	testResourceMemory     = "memory"
-	testResourceCPU        = "cpu"
-	testDBCredentialsMount = "db-credentials"
-	testAPIKeyMount        = "api-key"
-	testMCPTLSCertMount    = "mcp-tls-cert"
-	testMCPConfigMount     = "mcp-config"
-	testAnalyticsMount     = "analytics-api-key"
+	testDomainURL           = "myapp.example.com"
+	testEnvProduction       = "production"
+	testEnvLogLevel         = "LOG_LEVEL"
+	testResourceMemory      = "memory"
+	testResourceCPU         = "cpu"
+	testDBCredentialsMount  = "db-credentials"
+	testAPIKeyMount         = "api-key"
+	testMCPTLSCertMount     = "mcp-tls-cert"
+	testMCPConfigMount      = "mcp-config"
+	testAnalyticsMount      = "analytics-api-key"
+	testEnvDotenvConfigPath = "DOTENV_CONFIG_PATH"
+	testEnvAppBaseURL       = "APP_BASE_URL"
 )
 
 type fullstackMocks struct{}
@@ -501,7 +503,7 @@ func TestNewFullStack_HappyPath(t *testing.T) {
 		// Find and verify DOTENV_CONFIG_PATH environment variable
 		var dotenvConfigPathEnv *cloudrunv2.ServiceTemplateContainerEnv
 		for i := range frontendEnvVars {
-			if frontendEnvVars[i].Name == "DOTENV_CONFIG_PATH" {
+			if frontendEnvVars[i].Name == testEnvDotenvConfigPath {
 				dotenvConfigPathEnv = &frontendEnvVars[i]
 
 				break
@@ -514,7 +516,7 @@ func TestNewFullStack_HappyPath(t *testing.T) {
 		// Find and verify APP_BASE_URL environment variable
 		var appBaseURLEnv *cloudrunv2.ServiceTemplateContainerEnv
 		for i := range frontendEnvVars {
-			if frontendEnvVars[i].Name == "APP_BASE_URL" {
+			if frontendEnvVars[i].Name == testEnvAppBaseURL {
 				appBaseURLEnv = &frontendEnvVars[i]
 
 				break
@@ -654,7 +656,7 @@ func TestNewFullStack_HappyPath(t *testing.T) {
 		// Find and verify DOTENV_CONFIG_PATH environment variable
 		var backendDotenvConfigPathEnv *cloudrunv2.ServiceTemplateContainerEnv
 		for i := range backendEnvVars {
-			if backendEnvVars[i].Name == "DOTENV_CONFIG_PATH" {
+			if backendEnvVars[i].Name == testEnvDotenvConfigPath {
 				backendDotenvConfigPathEnv = &backendEnvVars[i]
 
 				break
@@ -667,7 +669,7 @@ func TestNewFullStack_HappyPath(t *testing.T) {
 		// Find and verify APP_BASE_URL environment variable
 		var backendAppBaseURLEnv *cloudrunv2.ServiceTemplateContainerEnv
 		for i := range backendEnvVars {
-			if backendEnvVars[i].Name == "APP_BASE_URL" {
+			if backendEnvVars[i].Name == testEnvAppBaseURL {
 				backendAppBaseURLEnv = &backendEnvVars[i]
 
 				break

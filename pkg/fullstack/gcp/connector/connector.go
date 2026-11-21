@@ -3,7 +3,9 @@ package connector
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 
 	cloudrunv2 "github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/cloudrunv2"
 	"github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/projects"
@@ -238,10 +240,11 @@ func withDefaults(args *Args) (*Args, error) {
 
 func newEnvVars(args *Args, credentialVersion *secretmanager.SecretVersion) cloudrunv2.WorkerPoolTemplateContainerEnvArray {
 	envVars := make(cloudrunv2.WorkerPoolTemplateContainerEnvArray, 0, len(args.EnvVars)+1)
-	for name, value := range args.EnvVars {
+	// Sorted so the env var order, and the container template, is stable across runs.
+	for _, name := range slices.Sorted(maps.Keys(args.EnvVars)) {
 		envVars = append(envVars, &cloudrunv2.WorkerPoolTemplateContainerEnvArgs{
 			Name:  pulumi.String(name),
-			Value: pulumi.String(value),
+			Value: pulumi.String(args.EnvVars[name]),
 		})
 	}
 

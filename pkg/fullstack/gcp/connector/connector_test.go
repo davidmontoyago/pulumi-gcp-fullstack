@@ -226,6 +226,10 @@ func TestDeploy_EnvVarCredential(t *testing.T) {
 				testCPU:    pulumi.String("250m"),
 				testMemory: pulumi.String("512Mi"),
 			},
+			EnvVars: map[string]string{
+				"TS_HOSTNAME": "cloud-run",
+				"TS_EXTRA":    "--advertise-tags=tag:connector",
+			},
 			Credential: &connector.Credential{
 				Value:  pulumi.String("tskey-auth-test"),
 				EnvVar: "TS_AUTHKEY",
@@ -243,10 +247,14 @@ func TestDeploy_EnvVarCredential(t *testing.T) {
 		container := template.Containers[0]
 		assert.Equal(t, "250m", container.Resources.Limits[testCPU])
 		assert.Nil(t, container.StartupProbe)
-		require.Len(t, container.Envs, 1)
-		assert.Equal(t, "TS_AUTHKEY", container.Envs[0].Name)
-		require.NotNil(t, container.Envs[0].ValueSource)
-		assert.Equal(t, "1", *container.Envs[0].ValueSource.SecretKeyRef.Version)
+		envNames := make([]string, 0, len(container.Envs))
+		for _, env := range container.Envs {
+			envNames = append(envNames, env.Name)
+		}
+		assert.Equal(t, []string{"TS_EXTRA", "TS_HOSTNAME", "TS_AUTHKEY"}, envNames, "Env vars should be sorted, then the credential")
+		credentialEnv := container.Envs[2]
+		require.NotNil(t, credentialEnv.ValueSource)
+		assert.Equal(t, "1", *credentialEnv.ValueSource.SecretKeyRef.Version)
 
 		return nil
 	}, pulumi.WithMocks("project", "stack", &connectorMocks{}))

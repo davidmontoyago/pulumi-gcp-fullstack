@@ -3,6 +3,8 @@ package gcp
 import (
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 
 	"github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/cloudrun"
 	cloudrunv2 "github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/cloudrunv2"
@@ -605,10 +607,11 @@ func newFrontendEnvVars(args *FrontendArgs, backendURL pulumi.StringOutput, appB
 			Value: backendURL,
 		},
 	)
-	for enVarName, envVarValue := range args.EnvVars {
+	// Sorted so the env var order, and the container template, is stable across runs.
+	for _, enVarName := range slices.Sorted(maps.Keys(args.EnvVars)) {
 		envVars = append(envVars, cloudrunv2.ServiceTemplateContainerEnvArgs{
 			Name:  pulumi.String(enVarName),
-			Value: pulumi.String(envVarValue),
+			Value: pulumi.String(args.EnvVars[enVarName]),
 		})
 	}
 
@@ -627,10 +630,11 @@ func newBackendEnvVars(args *BackendArgs, appBaseURL string) cloudrunv2.ServiceT
 			Value: pulumi.String(appBaseURL),
 		},
 	)
-	for enVarName, envVarValue := range args.EnvVars {
+	// Sorted so the env var order, and the container template, is stable across runs.
+	for _, enVarName := range slices.Sorted(maps.Keys(args.EnvVars)) {
 		envVars = append(envVars, cloudrunv2.ServiceTemplateContainerEnvArgs{
 			Name:  pulumi.String(enVarName),
-			Value: pulumi.String(envVarValue),
+			Value: pulumi.String(args.EnvVars[enVarName]),
 		})
 	}
 
@@ -712,10 +716,11 @@ func livenessProbe(port int, path string, probe *Probe) *cloudrunv2.ServiceTempl
 
 func newSidecarEnvVars(envVars map[string]string) cloudrunv2.ServiceTemplateContainerEnvArray {
 	sidecarEnvVars := make(cloudrunv2.ServiceTemplateContainerEnvArray, 0, len(envVars))
-	for envVarName, envVarValue := range envVars {
+	// Sorted so the env var order, and the container template, is stable across runs.
+	for _, envVarName := range slices.Sorted(maps.Keys(envVars)) {
 		sidecarEnvVars = append(sidecarEnvVars, cloudrunv2.ServiceTemplateContainerEnvArgs{
 			Name:  pulumi.String(envVarName),
-			Value: pulumi.String(envVarValue),
+			Value: pulumi.String(envVars[envVarName]),
 		})
 	}
 
