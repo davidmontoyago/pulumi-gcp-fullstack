@@ -79,10 +79,8 @@ func (f *FullStack) createStorageBucket(ctx *pulumi.Context, config *BucketInsta
 			Enabled: pulumi.Bool(true),
 		},
 
-		// Google-managed encryption (default)
-		Encryption: &storage.BucketEncryptionArgs{
-			DefaultKmsKeyName: pulumi.String(""),
-		},
+		// Encryption is left unset: Google-managed encryption is the default. An encryption block
+		// with an empty KMS key name is read back as absent, so it shows as an update on every deploy.
 
 		// Lifecycle management for cost optimization
 		LifecycleRules: storage.BucketLifecycleRuleArray{

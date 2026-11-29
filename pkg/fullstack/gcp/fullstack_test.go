@@ -2299,6 +2299,8 @@ func TestNewFullStack_WithBucket(t *testing.T) {
 		// Verify storage bucket configuration
 		storageBucket := fullstack.GetStorageBucket()
 		require.NotNil(t, storageBucket, "Storage bucket should not be nil")
+		assert.Nil(t, awaitOutput(t, ctx, storageBucket.Encryption).(*storage.BucketEncryption),
+			"Encryption should be unset (Google-managed), not an empty KMS key block")
 
 		// Assert bucket basic properties
 		bucketProjectCh := make(chan string, 1)
