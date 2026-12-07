@@ -26,6 +26,7 @@ const (
 //     switching to the tunnel.
 //   - ExternalWAFConnectorTunnel: services are internal-only, so connectors are the only way in.
 //
+// Connectors run on a VM by default, the cheaper runtime; see connector.Runtime for the trade-offs.
 // With args.EgressProbe set and no Host, the TCP egress probe targets the backend's run.app host.
 //
 // E.g.: fullstack.DeployTunnelConnector(ctx, connector.Cloudflared(edge.GetTunnelToken()))

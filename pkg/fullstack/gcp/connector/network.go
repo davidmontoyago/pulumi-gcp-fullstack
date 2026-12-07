@@ -104,8 +104,8 @@ func NewNetwork(ctx *pulumi.Context, scope Scope, args *NetworkArgs) (*Network, 
 	return network, nil
 }
 
-// createDedicatedNetwork creates a custom-mode network and a subnet with Private Google Access.
-// No firewall rules: egress is allowed by default and nothing ingresses.
+// createDedicatedNetwork creates a custom-mode network and a dual-stack subnet with Private Google
+// Access. Nothing ingresses; VM connectors add their own egress rules.
 func (n *Network) createDedicatedNetwork(ctx *pulumi.Context, scope Scope, args *NetworkArgs, computeAPI pulumi.Resource) error {
 	cidr := args.IPCidrRange
 	if cidr == "" {
@@ -131,6 +131,9 @@ func (n *Network) createDedicatedNetwork(ctx *pulumi.Context, scope Scope, args 
 		Network:               network.ID(),
 		IpCidrRange:           pulumi.String(cidr),
 		PrivateIpGoogleAccess: pulumi.Bool(true),
+		// External IPv6 gives VM connectors free internet egress without an external IPv4 or Cloud NAT.
+		StackType:      pulumi.String(stackTypeDual),
+		Ipv6AccessType: pulumi.String("EXTERNAL"),
 	}, pulumi.Parent(scope.Parent))
 	if err != nil {
 		return fmt.Errorf("failed to create connector subnet: %w", err)

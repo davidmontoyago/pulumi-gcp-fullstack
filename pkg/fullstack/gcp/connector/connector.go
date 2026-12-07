@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 
 	cloudrunv2 "github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/cloudrunv2"
+	"github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/compute"
 	"github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/projects"
 	"github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/secretmanager"
 	"github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/serviceaccount"
@@ -23,24 +25,33 @@ const (
 	credentialFileMode = 0444
 )
 
-// defaultResourceLimits are the worker pool minimums.
+// defaultResourceLimits are the worker pool minimums: gen2 with CPU always allocated rejects less
+// than 1 vCPU in total across containers.
 // See: https://docs.cloud.google.com/run/docs/configuring/workerpools/cpu
 var defaultResourceLimits = pulumi.StringMap{
-	"cpu":    pulumi.String("80m"),
+	"cpu":    pulumi.String("1"),
 	"memory": pulumi.String("512Mi"),
 }
 
+// connectorNamePattern keeps names valid in resource names, systemd units and file paths.
+var connectorNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
 // TunnelConnector holds the resources of a deployed connector.
 type TunnelConnector struct {
-	name string
+	name    string
+	runtime Runtime
 
-	serviceAccount    *serviceaccount.Account
-	credentialSecret  *secretmanager.Secret
-	credentialVersion *secretmanager.SecretVersion
-	workerPool        *cloudrunv2.WorkerPool
+	serviceAccount     *serviceaccount.Account
+	credentialSecret   *secretmanager.Secret
+	credentialVersion  *secretmanager.SecretVersion
+	credentialAccessor *secretmanager.SecretIamMember
+	workerPool         *cloudrunv2.WorkerPool
+	instances          []*compute.Instance
+	firewalls          []*compute.Firewall
 }
 
-// Deploy runs a connector process as a Cloud Run worker pool on the connectors network.
+// Deploy runs a connector process on the connectors network, on a VM (default) or a Cloud Run
+// worker pool. See Runtime for the trade-offs.
 // The credential is readable only by the connector's own service account, which has no project roles.
 func Deploy(ctx *pulumi.Context, scope Scope, network *Network, args *Args) (*TunnelConnector, error) {
 	if network == nil {
@@ -51,7 +62,7 @@ func Deploy(ctx *pulumi.Context, scope Scope, network *Network, args *Args) (*Tu
 		return nil, err
 	}
 
-	connector := &TunnelConnector{name: args.Name}
+	connector := &TunnelConnector{name: args.Name, runtime: args.Runtime}
 
 	accountName := scope.Namer.NewResourceName(args.Name, "connector", 28)
 	connector.serviceAccount, err = serviceaccount.NewAccount(ctx, accountName, &serviceaccount.AccountArgs{
@@ -68,11 +79,25 @@ func Deploy(ctx *pulumi.Context, scope Scope, network *Network, args *Args) (*Tu
 		return nil, err
 	}
 
+	if args.Runtime == RuntimeWorkerPool {
+		err = connector.deployWorkerPool(ctx, scope, network, args)
+	} else {
+		err = connector.deployVMs(ctx, scope, network, args)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return connector, nil
+}
+
+// deployWorkerPool runs the connector as a Cloud Run worker pool with Direct VPC egress.
+func (c *TunnelConnector) deployWorkerPool(ctx *pulumi.Context, scope Scope, network *Network, args *Args) error {
 	container := &cloudrunv2.WorkerPoolTemplateContainerArgs{
 		Name:      pulumi.String(args.Name),
 		Image:     pulumi.String(args.Image),
 		Args:      args.Args,
-		Envs:      newEnvVars(args, connector.credentialVersion),
+		Envs:      newEnvVars(args, c.credentialVersion),
 		Resources: &cloudrunv2.WorkerPoolTemplateContainerResourcesArgs{Limits: args.ResourceLimits},
 	}
 	if args.StartupProbe != nil {
@@ -90,7 +115,7 @@ func Deploy(ctx *pulumi.Context, scope Scope, network *Network, args *Args) (*Tu
 	}
 
 	template := &cloudrunv2.WorkerPoolTemplateArgs{
-		ServiceAccount: connector.serviceAccount.Email,
+		ServiceAccount: c.serviceAccount.Email,
 		Containers:     containers,
 		VpcAccess: &cloudrunv2.WorkerPoolTemplateVpcAccessArgs{
 			Egress: pulumi.String(egressPrivateRangesOnly),
@@ -108,12 +133,12 @@ func Deploy(ctx *pulumi.Context, scope Scope, network *Network, args *Args) (*Tu
 			&cloudrunv2.WorkerPoolTemplateVolumeArgs{
 				Name: pulumi.String(credentialVolumeName),
 				Secret: &cloudrunv2.WorkerPoolTemplateVolumeSecretArgs{
-					Secret: connector.credentialSecret.SecretId,
+					Secret: c.credentialSecret.SecretId,
 					Items: cloudrunv2.WorkerPoolTemplateVolumeSecretItemArray{
 						&cloudrunv2.WorkerPoolTemplateVolumeSecretItemArgs{
 							Path: pulumi.String(path.Base(args.Credential.FilePath)),
 							// Pinned so a rotation rolls out a new revision.
-							Version: connector.credentialVersion.Version,
+							Version: c.credentialVersion.Version,
 							Mode:    pulumi.Int(credentialFileMode),
 						},
 					},
@@ -129,7 +154,7 @@ func Deploy(ctx *pulumi.Context, scope Scope, network *Network, args *Args) (*Tu
 	}
 
 	workerPoolName := scope.Namer.NewResourceName(args.Name, "connector", 49)
-	connector.workerPool, err = cloudrunv2.NewWorkerPool(ctx, workerPoolName, &cloudrunv2.WorkerPoolArgs{
+	workerPool, err := cloudrunv2.NewWorkerPool(ctx, workerPoolName, &cloudrunv2.WorkerPoolArgs{
 		Project:            pulumi.String(scope.Project),
 		Location:           pulumi.String(scope.Region),
 		Name:               pulumi.String(workerPoolName),
@@ -143,10 +168,11 @@ func Deploy(ctx *pulumi.Context, scope Scope, network *Network, args *Args) (*Tu
 		Template: template,
 	}, pulumi.Parent(scope.Parent))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create connector worker pool: %w", err)
+		return fmt.Errorf("failed to create connector worker pool: %w", err)
 	}
+	c.workerPool = workerPool
 
-	return connector, nil
+	return nil
 }
 
 // storeCredential stores the credential in Secret Manager and grants access to the connector only.
@@ -182,7 +208,7 @@ func (c *TunnelConnector) storeCredential(ctx *pulumi.Context, scope Scope, args
 		return fmt.Errorf("failed to create connector credential version: %w", err)
 	}
 
-	_, err = secretmanager.NewSecretIamMember(ctx, scope.Namer.NewResourceName(args.Name, "credential-accessor", 63), &secretmanager.SecretIamMemberArgs{
+	c.credentialAccessor, err = secretmanager.NewSecretIamMember(ctx, scope.Namer.NewResourceName(args.Name, "credential-accessor", 63), &secretmanager.SecretIamMemberArgs{
 		Project:  pulumi.String(scope.Project),
 		SecretId: c.credentialSecret.SecretId,
 		Role:     pulumi.String("roles/secretmanager.secretAccessor"),
@@ -202,6 +228,9 @@ func withDefaults(args *Args) (*Args, error) {
 	}
 	if args.Name == "" {
 		return nil, errors.New("connector name is required")
+	}
+	if !connectorNamePattern.MatchString(args.Name) {
+		return nil, fmt.Errorf("connector name must be lowercase letters, digits and hyphens, starting with a letter: %q", args.Name)
 	}
 	if args.Image == "" {
 		return nil, fmt.Errorf("image is required for connector %s", args.Name)
@@ -224,8 +253,20 @@ func withDefaults(args *Args) (*Args, error) {
 	if defaulted.Replicas == 0 {
 		defaulted.Replicas = 1
 	}
-	if defaulted.ResourceLimits == nil {
-		defaulted.ResourceLimits = defaultResourceLimits
+	switch defaulted.Runtime {
+	case "", RuntimeVM:
+		defaulted.Runtime = RuntimeVM
+		vm, err := vmWithDefaults(args.Name, defaulted.VM)
+		if err != nil {
+			return nil, err
+		}
+		defaulted.VM = vm
+	case RuntimeWorkerPool:
+		if defaulted.ResourceLimits == nil {
+			defaulted.ResourceLimits = defaultResourceLimits
+		}
+	default:
+		return nil, fmt.Errorf("invalid runtime %q for connector %s", args.Runtime, args.Name)
 	}
 	if defaulted.EgressProbe != nil {
 		egressProbe, err := egressProbeWithDefaults(args.Name, defaulted.EgressProbe)
@@ -309,7 +350,22 @@ func (c *TunnelConnector) GetCredentialSecretVersion() *secretmanager.SecretVers
 	return c.credentialVersion
 }
 
-// GetWorkerPool returns the worker pool running the connector.
+// GetRuntime returns where the connector runs.
+func (c *TunnelConnector) GetRuntime() Runtime {
+	return c.runtime
+}
+
+// GetWorkerPool returns the worker pool running the connector, or nil on the VM runtime.
 func (c *TunnelConnector) GetWorkerPool() *cloudrunv2.WorkerPool {
 	return c.workerPool
+}
+
+// GetInstances returns the VMs running the connector, one per replica, or nil on the worker pool runtime.
+func (c *TunnelConnector) GetInstances() []*compute.Instance {
+	return c.instances
+}
+
+// GetFirewalls returns the VMs' egress firewall rules, or nil on the worker pool runtime.
+func (c *TunnelConnector) GetFirewalls() []*compute.Firewall {
+	return c.firewalls
 }

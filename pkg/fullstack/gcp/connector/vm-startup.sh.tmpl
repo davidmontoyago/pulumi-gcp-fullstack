@@ -1,0 +1,58 @@
+#!/bin/bash
+# Tunnel connector {{.Name}}. Run as root by the guest agent on every boot.
+set -euo pipefail
+
+# Installed on first boot only: packages and pulled images persist on the boot disk.
+packages=()
+command -v podman >/dev/null || packages+=(podman)
+command -v gcloud >/dev/null || packages+=(google-cloud-cli)
+if [ "${#packages[@]}" -gt 0 ]; then
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
+fi
+
+# /run is a tmpfs, so the credential never reaches the disk.
+umask 0077
+install -d -m 0700 {{.RunDir}}
+gcloud secrets versions access {{q .SecretVersion}} --secret={{q .SecretID}} --project={{q .Project}} --out-file={{.RunDir}}/credential
+{{- if .CredentialEnvVar}}
+printf '%s=%s\n' {{q .CredentialEnvVar}} "$(cat {{.RunDir}}/credential)" >{{.RunDir}}/credential.env
+{{- else}}
+# Readable by non-root images (e.g. cloudflared runs as uid 65532).
+chmod 0444 {{.RunDir}}/credential
+{{- end}}
+{{- if .EgressProbeHost}}
+
+# TCP egress check (not HTTP): the private run.app zone resolves and Private Google Access routes.
+egress_probe_host={{q .EgressProbeHost}}
+for attempt in $(seq {{.EgressProbeAttempts}}); do
+  timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/443"' _ "$egress_probe_host" && break
+  if [ "$attempt" -eq {{.EgressProbeAttempts}} ]; then
+    echo "egress probe: TCP $egress_probe_host:443 unreachable" >&2
+    exit 1
+  fi
+  sleep 5
+done
+{{- end}}
+
+cat >/usr/local/sbin/{{.Unit}} <<'CONNECTOR'
+#!/bin/bash
+exec {{.PodmanCommand}}
+CONNECTOR
+chmod 0755 /usr/local/sbin/{{.Unit}}
+
+cat >/etc/systemd/system/{{.Unit}}.service <<'UNIT'
+[Unit]
+Description=Tunnel connector {{.Name}}
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/sbin/{{.Unit}}
+Restart=always
+RestartSec=5
+UNIT
+
+# Started, not enabled: it must start after the credential is fetched above.
+systemctl daemon-reload
+systemctl restart {{.Unit}}.service

@@ -26,6 +26,8 @@ const (
 	testEgressProbe   = "egress-probe"
 	testCPU           = "cpu"
 	testMemory        = "memory"
+	testTSExtra       = "TS_EXTRA"
+	testTSAuthKey     = "TS_AUTHKEY"
 )
 
 type connectorMocks struct{}
@@ -86,6 +88,8 @@ func TestNewNetwork_Dedicated(t *testing.T) {
 		assert.Equal(t, false, *awaitOutput(t, ctx, network.GetNetwork().AutoCreateSubnetworks).Value.(*bool))
 		assert.Equal(t, "10.10.0.0/26", awaitOutput(t, ctx, subnet.IpCidrRange).Value)
 		assert.Equal(t, true, awaitOutput(t, ctx, subnet.PrivateIpGoogleAccess).Value, "Subnet needs Private Google Access")
+		assert.Equal(t, "IPV4_IPV6", awaitOutput(t, ctx, subnet.StackType).Value, "VM connectors need a dual-stack subnet")
+		assert.Equal(t, "EXTERNAL", *awaitOutput(t, ctx, subnet.Ipv6AccessType).Value.(*string), "VM connectors need external IPv6")
 
 		zone := network.GetRunAppZone()
 		assert.Equal(t, "run.app.", awaitOutput(t, ctx, zone.DnsName).Value)
@@ -138,16 +142,27 @@ func TestNewNetwork_Existing(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestDeploy_Cloudflared(t *testing.T) {
+// workerPoolCloudflared returns the cloudflared preset on the worker pool runtime.
+func workerPoolCloudflared() *connector.Args {
+	args := connector.Cloudflared(pulumi.String(testTunnelAuth))
+	args.Runtime = connector.RuntimeWorkerPool
+
+	return args
+}
+
+func TestDeploy_CloudflaredWorkerPool(t *testing.T) {
 	t.Parallel()
 
 	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 		network, err := connector.NewNetwork(ctx, testScope(), nil)
 		require.NoError(t, err)
 
-		tunnelConnector, err := connector.Deploy(ctx, testScope(), network, connector.Cloudflared(pulumi.String(testTunnelAuth)))
+		tunnelConnector, err := connector.Deploy(ctx, testScope(), network, workerPoolCloudflared())
 		require.NoError(t, err)
 		assert.Equal(t, "cloudflared", tunnelConnector.GetName())
+		assert.Equal(t, connector.RuntimeWorkerPool, tunnelConnector.GetRuntime())
+		assert.Empty(t, tunnelConnector.GetInstances(), "Worker pool runtime should not create VMs")
+		assert.Empty(t, tunnelConnector.GetFirewalls())
 		require.NotNil(t, tunnelConnector.GetCredentialSecret())
 		assert.Equal(t, "test-cloudflared-credential", awaitOutput(t, ctx, tunnelConnector.GetCredentialSecret().SecretId).Value)
 
@@ -178,7 +193,7 @@ func TestDeploy_Cloudflared(t *testing.T) {
 		container := template.Containers[0]
 		assert.Empty(t, container.DependsOns)
 		assert.Equal(t, connector.CloudflaredImage, container.Image)
-		assert.Equal(t, map[string]string{testCPU: "80m", testMemory: "512Mi"}, container.Resources.Limits, "Should default to worker pool minimums")
+		assert.Equal(t, map[string]string{testCPU: "1", testMemory: "512Mi"}, container.Resources.Limits, "Should default to worker pool minimums")
 		assert.Equal(t, []string{
 			"tunnel", "--loglevel", "warn", "--protocol", "http2", "--metrics", "0.0.0.0:2000",
 			"run", "--token-file", "/etc/cloudflared/token",
@@ -188,7 +203,7 @@ func TestDeploy_Cloudflared(t *testing.T) {
 		for _, env := range container.Envs {
 			envVars[env.Name] = *env.Value
 		}
-		assert.Equal(t, map[string]string{"GOMAXPROCS": "1", "GOMEMLIMIT": "400MiB"}, envVars, "Token should not be an env var")
+		assert.Equal(t, map[string]string{"GOMAXPROCS": "1", "GOMEMLIMIT": "400MiB"}, envVars, "Token and VM env vars should not be env vars")
 
 		require.Len(t, container.VolumeMounts, 1)
 		assert.Equal(t, "/etc/cloudflared", container.VolumeMounts[0].MountPath)
@@ -221,6 +236,7 @@ func TestDeploy_EnvVarCredential(t *testing.T) {
 		tunnelConnector, err := connector.Deploy(ctx, testScope(), network, &connector.Args{
 			Name:     "tailscale",
 			Image:    "docker.io/tailscale/tailscale:v1.90.0",
+			Runtime:  connector.RuntimeWorkerPool,
 			Replicas: 2,
 			ResourceLimits: pulumi.StringMap{
 				testCPU:    pulumi.String("250m"),
@@ -228,11 +244,11 @@ func TestDeploy_EnvVarCredential(t *testing.T) {
 			},
 			EnvVars: map[string]string{
 				"TS_HOSTNAME": "cloud-run",
-				"TS_EXTRA":    "--advertise-tags=tag:connector",
+				testTSExtra:   "--advertise-tags=tag:connector",
 			},
 			Credential: &connector.Credential{
 				Value:  pulumi.String("tskey-auth-test"),
-				EnvVar: "TS_AUTHKEY",
+				EnvVar: testTSAuthKey,
 			},
 		})
 		require.NoError(t, err)
@@ -251,7 +267,7 @@ func TestDeploy_EnvVarCredential(t *testing.T) {
 		for _, env := range container.Envs {
 			envNames = append(envNames, env.Name)
 		}
-		assert.Equal(t, []string{"TS_EXTRA", "TS_HOSTNAME", "TS_AUTHKEY"}, envNames, "Env vars should be sorted, then the credential")
+		assert.Equal(t, []string{testTSExtra, "TS_HOSTNAME", testTSAuthKey}, envNames, "Env vars should be sorted, then the credential")
 		credentialEnv := container.Envs[2]
 		require.NotNil(t, credentialEnv.ValueSource)
 		assert.Equal(t, "1", *credentialEnv.ValueSource.SecretKeyRef.Version)
@@ -268,7 +284,7 @@ func TestDeploy_EgressProbe(t *testing.T) {
 		network, err := connector.NewNetwork(ctx, testScope(), nil)
 		require.NoError(t, err)
 
-		args := connector.Cloudflared(pulumi.String(testTunnelAuth))
+		args := workerPoolCloudflared()
 		args.EgressProbe = &connector.EgressProbe{Host: pulumi.String(testRunAppHost)}
 		tunnelConnector, err := connector.Deploy(ctx, testScope(), network, args)
 		require.NoError(t, err)
@@ -314,7 +330,7 @@ func TestDeploy_EgressProbeCustom(t *testing.T) {
 		network, err := connector.NewNetwork(ctx, testScope(), nil)
 		require.NoError(t, err)
 
-		args := connector.Cloudflared(pulumi.String(testTunnelAuth))
+		args := workerPoolCloudflared()
 		args.EgressProbe = &connector.EgressProbe{
 			Host:           pulumi.String(testRunAppHost),
 			Image:          "registry.example.com/busybox:1.37",
@@ -400,6 +416,30 @@ func TestDeploy_Validation(t *testing.T) {
 				Host: pulumi.String(testRunAppHost), Port: -1,
 			}},
 			expectedErr: "egress probe port must not be negative",
+		},
+		{
+			name:        "invalid name",
+			args:        &connector.Args{Name: "Proxy_1", Image: testProxyImage, Credential: validCredential},
+			expectedErr: "connector name must be lowercase letters, digits and hyphens",
+		},
+		{
+			name:        "invalid runtime",
+			args:        &connector.Args{Name: testProxyName, Image: testProxyImage, Credential: validCredential, Runtime: "gke"},
+			expectedErr: `invalid runtime "gke"`,
+		},
+		{
+			name: "negative disk size",
+			args: &connector.Args{Name: testProxyName, Image: testProxyImage, Credential: validCredential, VM: &connector.VMArgs{
+				DiskSizeGB: -1,
+			}},
+			expectedErr: "disk size must not be negative",
+		},
+		{
+			name: "invalid egress protocol",
+			args: &connector.Args{Name: testProxyName, Image: testProxyImage, Credential: validCredential, VM: &connector.VMArgs{
+				InternetEgress: []connector.EgressRule{{Protocol: "icmp"}},
+			}},
+			expectedErr: `egress protocol must be tcp or udp for connector proxy: "icmp"`,
 		},
 		{
 			name:        "negative replicas",

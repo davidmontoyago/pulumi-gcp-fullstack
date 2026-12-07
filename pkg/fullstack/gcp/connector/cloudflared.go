@@ -36,16 +36,22 @@ func Cloudflared(token pulumi.StringInput) *Args {
 			// Requires cloudflared >= 2025.4.0
 			"--token-file", cloudflaredAuthFilePath,
 		}),
-		// Size the Go runtime to the fractional CPU quota and the 512 MiB limit.
+		// Size the Go runtime for a small instance: an e2-micro or a 512 MiB worker pool container.
 		EnvVars: map[string]string{
 			"GOMAXPROCS": "1",
 			"GOMEMLIMIT": "400MiB",
+		},
+		VM: &VMArgs{
+			// The VM's only internet egress is IPv6. Defaults to IPv4.
+			EnvVars: map[string]string{"TUNNEL_EDGE_IP_VERSION": "6"},
+			// Edge connections over http2 (TCP). See: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/
+			InternetEgress: []EgressRule{{Protocol: ProtocolTCP, Ports: []string{"7844"}}},
 		},
 		Credential: &Credential{
 			Value:    token,
 			FilePath: cloudflaredAuthFilePath,
 		},
-		// Boot is CPU-throttled at 0.08 vCPU, so allow up to 2 minutes.
+		// Worker pool only: the VM runtime restarts the container when it exits.
 		StartupProbe: &Probe{
 			Path:             cloudflaredReadyPath,
 			Port:             cloudflaredMetricsPort,

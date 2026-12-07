@@ -281,19 +281,21 @@ mystack, err := gcp.NewFullStack(ctx, "my-fullstack", &gcp.FullStackArgs{
 _, err = mystack.DeployTunnelConnector(ctx, connector.Cloudflared(edge.GetTunnelToken()))
 ```
 
-- Each connector runs as a Cloud Run worker pool, defaulting to the minimums (0.08 vCPU, 512 MiB, 1 instance: ~$0.72/mo).
-- Its credential is stored in Secret Manager, readable only by the connector's own service account, and mounted as a file.
-- The first `DeployTunnelConnector` call creates a network that later connectors share: Direct VPC egress (`private-ranges-only`), Private Google Access and a private `run.app` DNS zone (~$0.20/mo). Edge traffic uses Cloud Run's built-in internet egress, so no Cloud NAT is needed.
-- Other proxies can be configured with `connector.Args` (image, args, credential as a file or env var, probes).
-- Optional `EgressProbe`: a busybox sidecar that opens a **TCP** connection (not an HTTP request) to the backend's `run.app` host on port 443, and the connector starts only once it succeeds. Direct VPC egress can take a minute or more to connect after an instance starts, so this keeps the connector from joining its network before the services are reachable. Enable it with `args.EgressProbe = &connector.EgressProbe{}`.
+- Each connector runs on one of two runtimes (`connector.Args.Runtime`):
+  - `RuntimeVM` (default, cheaper): Podman on an e2-micro VM with external IPv6 and no external IPv4. It's in the free tier in us-west1, us-central1 and us-east1. Trade-offs: you patch the OS (Debian), internet egress is IPv6 only, and a single zone.
+  - `RuntimeWorkerPool`: a managed Cloud Run worker pool with HTTP probes. It needs at least 1 vCPU, which costs ~$26/mo per replica.
+- Its credential is stored in Secret Manager, readable only by the connector's own service account. It's mounted as a file (VMs fetch it at boot into a tmpfs).
+- The first `DeployTunnelConnector` call creates a network that later connectors share: a dual-stack subnet with Private Google Access and a private `run.app` DNS zone (~$0.20/mo). No Cloud NAT is needed. VM egress is denied except to the internet over IPv6 on the allowed ports and to Private Google Access.
+- Other proxies can be configured with `connector.Args` (image, args, credential as a file or env var, VM settings, probes).
+- Optional `EgressProbe`: a **TCP** connection (not an HTTP request) to the backend's `run.app` host on port 443, and the connector starts only once it succeeds. On a worker pool, Direct VPC egress can take a minute or more to connect after an instance starts. Enable it with `args.EgressProbe = &connector.EgressProbe{}`.
 - `DeployTunnelConnector` also works with the default `ExternalWAFConnectorDomainMapping`, where services stay public. Use it to stage a connector, then switch to `ExternalWAFConnectorTunnel` to close public ingress.
 
 ```
 [Edge / overlay network]
           ^
           | outbound only
-  [Connector worker pool] --(VPC + Private Google Access)--> [Frontend] [Backend]
-                                                              (internal ingress)
+  [Connector VM or worker pool] --(VPC + Private Google Access)--> [Frontend] [Backend]
+                                                                   (internal ingress)
 ```
 
 See [Tunnel Connector Design](docs/design/tunnel-connector.md).

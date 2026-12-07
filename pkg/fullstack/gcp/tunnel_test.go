@@ -69,10 +69,10 @@ func TestNewFullStack_WithTunnelConnector(t *testing.T) {
 		require.NotNil(t, connectorNetwork, "First connector should create the connector network")
 		assert.NotNil(t, connectorNetwork.GetNetwork(), "Connector network should default to a dedicated network")
 		assert.NotNil(t, connectorNetwork.GetRunAppZone())
-		require.NotNil(t, tunnelConnector.GetWorkerPool())
+		require.Len(t, tunnelConnector.GetInstances(), 1, "Connector should default to the VM runtime")
 		assert.Equal(t, map[string]string{
 			"tunnel-connector": "true",
-		}, awaitOutput(t, ctx, tunnelConnector.GetWorkerPool().Labels), "Connector resources should be labeled")
+		}, awaitOutput(t, ctx, tunnelConnector.GetInstances()[0].Labels), "Connector resources should be labeled")
 		assert.Equal(t, tunnelConnector, fullstack.GetTunnelConnectors()["cloudflared"])
 
 		_, err = fullstack.DeployTunnelConnector(ctx, connector.Cloudflared(pulumi.String(testTunnelAuth)))
@@ -131,7 +131,7 @@ func TestNewFullStack_TunnelConnectorWithDomainMapping(t *testing.T) {
 		// Staging a connector doesn't change the services' ingress
 		tunnelConnector, err := fullstack.DeployTunnelConnector(ctx, connector.Cloudflared(pulumi.String(testTunnelAuth)))
 		require.NoError(t, err)
-		assert.NotNil(t, tunnelConnector.GetWorkerPool())
+		assert.Len(t, tunnelConnector.GetInstances(), 1)
 		assert.NotNil(t, fullstack.GetConnectorNetwork())
 
 		assert.Equal(t, "INGRESS_TRAFFIC_ALL", awaitOutput(t, ctx, fullstack.GetBackendService().Ingress))
@@ -215,6 +215,16 @@ func TestFullStack_DeployTunnelConnectorEgressProbe(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, args.EgressProbe.Host, "Caller's args should not be modified")
 
+		script := *awaitOutput(t, ctx, tunnelConnector.GetInstances()[0].MetadataStartupScript).(*string)
+		assert.Contains(t, script, "egress_probe_host=test-fullstack-backend-service-hash-uc.a.run.app\n", "Probe should default to the backend's run.app host, without scheme")
+
+		args = connector.Cloudflared(pulumi.String(testTunnelAuth))
+		args.Name = "cloudflared-pool"
+		args.Runtime = connector.RuntimeWorkerPool
+		args.EgressProbe = &connector.EgressProbe{}
+		tunnelConnector, err = fullstack.DeployTunnelConnector(ctx, args)
+		require.NoError(t, err)
+
 		template := awaitOutput(t, ctx, tunnelConnector.GetWorkerPool().Template).(cloudrunv2.WorkerPoolTemplate)
 		require.Len(t, template.Containers, 2)
 		probeHost := ""
@@ -223,7 +233,7 @@ func TestFullStack_DeployTunnelConnectorEgressProbe(t *testing.T) {
 				probeHost = *env.Value
 			}
 		}
-		assert.Equal(t, "test-fullstack-backend-service-hash-uc.a.run.app", probeHost, "Probe should default to the backend's run.app host, without scheme")
+		assert.Equal(t, "test-fullstack-backend-service-hash-uc.a.run.app", probeHost, "Worker pool probe should default to the backend's run.app host")
 
 		return nil
 	}, pulumi.WithMocks("project", "stack", &fullstackMocks{}))
