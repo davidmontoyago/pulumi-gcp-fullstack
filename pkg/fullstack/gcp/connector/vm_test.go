@@ -60,7 +60,9 @@ func TestDeploy_CloudflaredVM(t *testing.T) {
 			"--env GOMAXPROCS=1 --env GOMEMLIMIT=400MiB --env TUNNEL_EDGE_IP_VERSION=6 "+
 			"--volume /run/connector-cloudflared/credential:/etc/cloudflared/token:ro "+
 			"docker.io/cloudflare/cloudflared:2026.10.1 tunnel --loglevel warn --protocol http2 --metrics 0.0.0.0:2000 run --token-file /etc/cloudflared/token\n")
-		assert.Contains(t, script, "systemctl restart connector-cloudflared.service")
+		assert.Contains(t, script, "systemctl restart connector-cloudflared.service\nlog \"started\"\n")
+		assert.Contains(t, script, `log "credential version 1 fetched"`, "Boot steps should be logged to the serial console")
+		assert.Contains(t, script, "StandardOutput=journal+console\nStandardError=journal+console\n", "Connector output should reach the serial console")
 
 		firewalls := map[string]*compute.Firewall{}
 		for _, firewall := range tunnelConnector.GetFirewalls() {
@@ -136,6 +138,7 @@ func TestDeploy_VMCustom(t *testing.T) {
 		assert.NotContains(t, script, "chmod 0444", "Env var credentials should stay readable by root only")
 		assert.Contains(t, script, "egress_probe_host="+testRunAppHost+"\nfor attempt in $(seq 36); do", "Egress check should wait up to 3 minutes")
 		assert.Contains(t, script, `timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/443"' _ "$egress_probe_host" && break`, "Egress check should be a TCP connection")
+		assert.Contains(t, script, `log "egress probe: TCP $egress_probe_host:443 reachable"`)
 		assert.Contains(t, script, "exec podman run --rm --replace --name connector-tailscale --network host --pull missing "+
 			"--env TS_EXTRA=--advertise-tags=tag:connector --env-file /run/connector-tailscale/credential.env "+
 			`registry.example.com/tailscale:v1.90.0 --hostname 'it'\''s a vm'`+"\n", "Args should be shell-quoted")
