@@ -3,25 +3,15 @@
 [![Develop](https://github.com/davidmontoyago/pulumi-gcp-fullstack/actions/workflows/develop.yaml/badge.svg)](https://github.com/davidmontoyago/pulumi-gcp-fullstack/actions/workflows/develop.yaml) [![Go Coverage](https://raw.githubusercontent.com/wiki/davidmontoyago/pulumi-gcp-fullstack/coverage.svg)](https://raw.githack.com/wiki/davidmontoyago/pulumi-gcp-fullstack/coverage.html) [![Go Reference](https://pkg.go.dev/badge/github.com/davidmontoyago/pulumi-gcp-fullstack.svg)](https://pkg.go.dev/github.com/davidmontoyago/pulumi-gcp-fullstack)
 
 
-Pulumi [Component](https://www.pulumi.com/docs/concepts/resources/components/#component-resources) to deploy a serverless fullstack app (frontend and backend) in GCP, and securely publish it to the internet.
+Pulumi [Component](https://www.pulumi.com/docs/concepts/resources/components/#component-resources) to deploy a serverless fullstack app (frontend and backend) in GCP and publish it securely to the internet.
 
-Features:
+## Features
 
-1. A backend Cloud Run instance.
-    - Env config loaded from Secret Manager
-    - An optional companion Redis cache with auto-configured AuthN & TLS.
-    - An optional companion Bucket with auto-configured IAM.
-    - Optional cold start SLO monitoring and alerting.
-    - Optional sidecars.
-2. A frontend Cloud Run instance.
-    - Env config loaded from Secret Manager
-    - Optional cold start SLO monitoring and alerting.
-3. An regional or global HTTPs load balancer ([Classic Application Load Balancer](https://cloud.google.com/load-balancing/docs/https#global-classic-connections)), with an optional gateway before the frontend and backend instances (See: [Load Balancer Recipe](#load-balancer-recipe)).
-    - A Google-managed certificate.
-    - Optional: default best-practice Cloud Armor policy.
-    - Optional: restrict access to an allowlist of IPs.
-    - Optional: disable the load balancer all together and secure with an external WAF like [cloudflare](https://github.com/davidmontoyago/pulumi-cloudflare-free-edge-protection).
-4. Optional tunnel connectors (e.g. `cloudflared`) to reach private instances without public ingress (See: [Tunnel Connectors](#tunnel-connectors)).
+- **Frontend and backend Cloud Run services**, each with env config from Secret Manager and optional sidecars, secret mounts and cold start SLO alerting.
+- **Backend companions (optional):** a Redis cache with auto-configured AuthN and TLS, and a bucket with auto-configured IAM.
+- **Publishing**, one of:
+  - [Load balancer](#load-balancer): a regional or global HTTPS load balancer with a Google-managed certificate, optional Cloud Armor, IP allowlist and API Gateway.
+  - External WAF such as [Cloudflare](https://github.com/davidmontoyago/pulumi-cloudflare-free-edge-protection) (`EnableExternalWAF`), reaching the services through Cloud Run domain mappings (default) or [tunnel connectors](#tunnel-connectors) with internal-only ingress.
 
 ## Install
 
@@ -34,11 +24,11 @@ go get github.com/davidmontoyago/pulumi-gcp-fullstack
 ### Basic Setup
 
 ```go
-mystack, err = gcp.NewFullStack(ctx, "my-fullstack", &gcp.FullStackArgs{
+mystack, err := gcp.NewFullStack(ctx, "my-fullstack", &gcp.FullStackArgs{
     Project:       "my-gcp-project",
     Region:        "us-central1",
-    BackendImage:  "us-docker.pkg.dev/my-gcp-project/my-app/backend",
-    FrontendImage: "us-docker.pkg.dev/my-gcp-project/my-app/frontend",
+    BackendImage:  pulumi.String("us-docker.pkg.dev/my-gcp-project/my-app/backend"),
+    FrontendImage: pulumi.String("us-docker.pkg.dev/my-gcp-project/my-app/frontend"),
     Network: &gcp.NetworkArgs{
         DomainURL:        "myapp.example.org",
         EnableCloudArmor: true,
@@ -91,7 +81,8 @@ mystack, err := gcp.NewFullStack(ctx, "my-fullstack", &gcp.FullStackArgs{
             DeletionProtection:  false,
             ContainerPort:       9001,
             StartupCPUBoost:     true,
-            EnablePublicIngress: false, // Set to true if EnableExternalWAF is true
+            // true with EnableExternalWAF and domain mappings. Ignored with tunnel connectors (internal-only).
+            EnablePublicIngress: false,
             LivenessProbe: &gcp.Probe{
                 Path:                "api/v1/healthz",
                 InitialDelaySeconds: 60,
@@ -130,14 +121,15 @@ mystack, err := gcp.NewFullStack(ctx, "my-fullstack", &gcp.FullStackArgs{
             // Sidecar containers
             Sidecars: []*gcp.SidecarArgs{
                 {
-                    Name:          "proxy",
-                    Image:         "gcr.io/my-project/proxy:latest",
-                    ContainerPort: 8080,
+                    Name:  "proxy",
+                    Image: "gcr.io/my-project/proxy:latest",
                     EnvVars: map[string]string{
                         "PROXY_PORT": "8080",
                         "LOG_LEVEL":  "info",
                     },
+                    // Sidecar probes need an explicit port.
                     StartupProbe: &gcp.Probe{
+                        Port:                8080,
                         InitialDelaySeconds: 5,
                         PeriodSeconds:       2,
                         TimeoutSeconds:      1,
@@ -145,6 +137,7 @@ mystack, err := gcp.NewFullStack(ctx, "my-fullstack", &gcp.FullStackArgs{
                     },
                     LivenessProbe: &gcp.Probe{
                         Path:                "health",
+                        Port:                8080,
                         InitialDelaySeconds: 10,
                         PeriodSeconds:       5,
                         TimeoutSeconds:      3,
@@ -181,7 +174,7 @@ mystack, err := gcp.NewFullStack(ctx, "my-fullstack", &gcp.FullStackArgs{
             DeletionProtection:   false,
             ContainerPort:        3000,
             StartupCPUBoost:      true,
-            EnablePublicIngress:  false, // Set to true if EnableExternalWAF is true
+            EnablePublicIngress:  false, // See the backend's comment
             LivenessProbe: &gcp.Probe{
                 Path:                "api/v1/healthz",
                 InitialDelaySeconds: 60,
@@ -211,9 +204,9 @@ mystack, err := gcp.NewFullStack(ctx, "my-fullstack", &gcp.FullStackArgs{
 })
 ```
 
-## Architecture
+## Load Balancer
 
-### Load Balancer
+The default publishing mode.
 
 ```
     [Global or Regional
@@ -237,35 +230,23 @@ mystack, err := gcp.NewFullStack(ctx, "my-fullstack", &gcp.FullStackArgs{
             |
             v
     [Cloud Run Services]
-
 ```
 
-See:
-- https://cloud.google.com/api-gateway/docs/gateway-load-balancing
-- https://cloud.google.com/api-gateway/docs/gateway-serverless-neg
+See [API Gateway load balancing](https://cloud.google.com/api-gateway/docs/gateway-load-balancing) and [serverless NEGs](https://cloud.google.com/api-gateway/docs/gateway-serverless-neg).
 
+### API Gateway
 
-### General Topology
+With `APIGateway`, the load balancer routes through API Gateway instead of straight to Cloud Run. The component generates the OpenAPI spec:
 
-```
-     [Internet]
-          |
-          v
-[GCP HTTPS Load Balancer]
-          |
-          v
-      [Gateway]
-          |
-          v
-[Frontend] [Backend]
-          |
-          v
-   [Cloud Resources]
-```
+- **Routing:** `APIPaths` per upstream, with optional path rewrites (`UpstreamPath`).
+- **Authentication:** optional JWT validation on the backend (`Backend.JWTAuth`).
+- **CORS:** optional (`EnableCORS`).
+
+See [Configuration](docs/configuration.md) for options, resource naming and JWT examples.
 
 ## Tunnel Connectors
 
-A tunnel connector is a proxy process (e.g. [cloudflared](https://developers.cloudflare.com/tunnel/)) that opens outbound-only connections to an external network and relays its traffic to the frontend and backend. Instances use internal-only ingress, with no public IP, load balancer or domain mapping.
+A tunnel connector (e.g. [cloudflared](https://developers.cloudflare.com/tunnel/)) opens outbound-only connections to an edge network and relays its traffic to the services. The services have internal-only ingress: no public IP, load balancer or domain mapping.
 
 ```go
 mystack, err := gcp.NewFullStack(ctx, "my-fullstack", &gcp.FullStackArgs{
@@ -277,18 +258,25 @@ mystack, err := gcp.NewFullStack(ctx, "my-fullstack", &gcp.FullStackArgs{
     },
 })
 
-// E.g. with pulumi-cloudflare-free-edge-protection routing to mystack.GetBackendService().Uri
+// edge is a pulumi-cloudflare-free-edge-protection EdgeProtection whose tunnel routes to the services' Uri.
 _, err = mystack.DeployTunnelConnector(ctx, connector.Cloudflared(edge.GetTunnelToken()))
 ```
 
-- Each connector runs on one of two runtimes (`connector.Args.Runtime`):
-  - `RuntimeVM` (default, cheaper): Podman on an e2-micro VM with external IPv6 and no external IPv4. It's in the free tier in us-west1, us-central1 and us-east1. Trade-offs: you patch the OS (Debian), internet egress is IPv6 only, and a single zone.
-  - `RuntimeWorkerPool`: a managed Cloud Run worker pool with HTTP probes. It needs at least 1 vCPU, which costs ~$26/mo per replica.
-- Its credential is stored in Secret Manager, readable only by the connector's own service account. It's mounted as a file (VMs fetch it at boot into a tmpfs).
-- The first `DeployTunnelConnector` call creates a network that later connectors share: a dual-stack subnet with Private Google Access and a private `run.app` DNS zone (~$0.20/mo). No Cloud NAT is needed. VM egress is denied except to the internet over IPv6 on the allowed ports and to Private Google Access.
-- Other proxies can be configured with `connector.Args` (image, args, credential as a file or env var, VM settings, probes).
-- Optional `EgressProbe`: a **TCP** connection (not an HTTP request) to the backend's `run.app` host on port 443, and the connector starts only once it succeeds. On a worker pool, Direct VPC egress can take a minute or more to connect after an instance starts. Enable it with `args.EgressProbe = &connector.EgressProbe{}`.
-- `DeployTunnelConnector` also works with the default `ExternalWAFConnectorDomainMapping`, where services stay public. Use it to stage a connector, then switch to `ExternalWAFConnectorTunnel` to close public ingress.
+Runtimes (`connector.Args.Runtime`):
+
+| Runtime | Cost | Trade-offs |
+|---|---|---|
+| `RuntimeVM` (default) | Free tier: e2-micro in us-west1, us-central1 or us-east1 | You patch the OS (Debian). IPv6-only internet egress. Single zone. |
+| `RuntimeWorkerPool` | ~$26/mo per replica (1 vCPU minimum) | Managed, with HTTP probes. |
+
+- **Credential:** stored in Secret Manager, readable only by the connector's service account, and passed as a file or env var. VMs fetch it at boot into a tmpfs.
+- **Network:** the first `DeployTunnelConnector` call creates one that later connectors share: a dual-stack subnet with Private Google Access and a private `run.app` DNS zone (~$0.20/mo), with no Cloud NAT. Set `NetworkArgs.TunnelConnectorNetwork` to use an existing network or another CIDR.
+- **VM egress:** denied except to Private Google Access and to the internet over IPv6 on ports 80, 443 and the connector's own (7844 for `cloudflared`).
+- **VM logs:** boot steps and connector logs go to the serial console (`gcloud compute instances get-serial-port-output <instance> --zone <zone>`).
+- **VM updates:** a startup script change replaces the VM, creating the new one first.
+- **Egress probe (optional):** `args.EgressProbe = &connector.EgressProbe{}` starts the connector only once a TCP connection to the backend's `run.app` host on port 443 succeeds. Useful on worker pools, where Direct VPC egress can take a minute or more after start.
+- **Other proxies:** configure image, args, credential, VM settings and probes with `connector.Args`.
+- **Staging:** `DeployTunnelConnector` also works with the default `ExternalWAFConnectorDomainMapping`, where services stay public. Switch to `ExternalWAFConnectorTunnel` to close public ingress.
 
 ```
 [Edge / overlay network]
@@ -299,16 +287,3 @@ _, err = mystack.DeployTunnelConnector(ctx, connector.Cloudflared(edge.GetTunnel
 ```
 
 See [Tunnel Connector Design](docs/design/tunnel-connector.md).
-
-## API Gateway Integration
-
-When API Gateway is configured, the load balancer routes traffic through the API Gateway instead of directly to the Cloud Run backend. This provides:
-
-- **API Management**: Centralized API definition and configuration
-- **Traffic Control**: Rate limiting, authentication, and authorization
-- **CORS Support**: Built-in CORS handling for web applications
-- **Backend Routing**: Automatic routing to Cloud Run services
-
-The API Gateway uses a Serverless NEG (Network Endpoint Group) to integrate with the load balancer, following Google Cloud best practices.
-
-For detailed configuration options, resource naming conventions, and JWT authentication examples, see [Configuration Documentation](docs/configuration.md).
