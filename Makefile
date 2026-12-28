@@ -10,10 +10,12 @@ clean:
 	go mod tidy
 	go mod verify
 
-GOLANGCI_LINT_VERSION := v2.13.2
-# Go version in the golangci-lint image. golangci-lint can only read export data written by the
-# Go releases it supports, and v2.13.2 can't read go1.27.2's.
-GOLANGCI_LINT_GO := go1.27.0
+# golangci-lint reads export data with the golang.org/x/tools it pins, so it must be new enough
+# for the go.mod toolchain: v2.13.2 (x/tools v0.49.0) can't read go1.27.5's export data version 5;
+# v2.16.0 (x/tools v0.53.0) can.
+GOLANGCI_LINT_VERSION := v2.16.0
+# Go toolchain for lint-native; keep it on the go.mod version.
+GOLANGCI_LINT_GO := go1.27.5
 LINT_ARGS ?=
 
 # Pipeline: pinned image, isolated from the host toolchain.
